@@ -121,13 +121,25 @@ export function ViteReactSSG(
 
       // Load the lazy matches and update the routes before creating your router
       // so we can hydrate the SSR-rendered content synchronously
+      let initialLazyLoadFailed = false
       if (lazeMatches && lazeMatches?.length > 0) {
-        await Promise.all(
+        const lazyResults = await Promise.allSettled(
           lazeMatches.map(async m => {
             const routeModule = await m.route.lazy!()
             Object.assign(m.route, { ...routeModule, lazy: undefined })
           }),
         )
+        lazyResults.forEach((result, index) => {
+          if (result.status === 'rejected') {
+            initialLazyLoadFailed = true
+            // Vite can mark a failed CSS preload as seen, so calling the lazy function
+            // again may load the component without its styles. Give the router the
+            // original failure instead, once every matched preload has settled.
+            lazeMatches[index].route.lazy = async () => {
+              throw result.reason
+            }
+          }
+        })
       }
 
       const context = await createRoot(true)
@@ -141,6 +153,7 @@ export function ViteReactSSG(
       )
       const isSSR
         = document.querySelector('[data-server-rendered=true]') !== null
+      // A failed preload needs error UI that cannot hydrate the successful prerender.
       // Use render() whenever the served HTML isn't a real prerender for
       // this route. The `data-server-rendered` marker is the source of
       // truth — checking NODE_ENV in addition was actively harmful in
@@ -148,7 +161,7 @@ export function ViteReactSSG(
       // unmatched URLs would always hit the `else` branch and try to
       // hydrate an empty `<div id="root">` against a non-empty client
       // tree, throwing React #418/#422 for every non-prerendered visit.
-      if (!isSSR) {
+      if (initialLazyLoadFailed || !isSSR) {
         render(app, container, options)
       }
       else {
